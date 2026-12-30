@@ -321,6 +321,14 @@ details.more>summary{cursor:pointer;font-weight:600;color:var(--accent);font-siz
 @media print{.edbar{display:none!important}.pcol{display:block}}
 </style>
 <style>.mlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:4px 14px;max-height:340px;overflow:auto;margin:8px 0}.mitems{width:100%;border-collapse:collapse}.mitems td,.mitems th{padding:3px 4px;text-align:left}.mitems input,.mitems select{width:100%}</style>
+<style>
+/* Version 44: see fitSheets() */
+.fitm .sheet{zoom:1!important;display:flow-root!important;box-sizing:border-box!important;width:var(--pw)!important;max-width:none!important;min-height:0!important;padding:0!important}
+.fitm .sheet,.fitm .sheet *{text-rendering:geometricPrecision!important}
+@media print{.sheet.fit{zoom:var(--fit)}.sheet.multi tr,.sheet.multi .sigs,.sheet.multi .sig,.sheet.multi .sg,.sheet.multi .prisig,.sheet.multi .posig{break-inside:avoid}.sheet.multi .footnote,.sheet.multi .foot,.sheet.multi .sigs{break-before:avoid}.sheet.multi thead{display:table-header-group}}
+/* the space of the narrow screen above the first form and below the last one was printed too, and could push out an empty page */
+@media print{main{padding:0 12px!important}main>.sheets{margin:0!important;padding:0!important}}
+</style>
 <style id="pagesize">@page{size:8.5in 13in;margin:.45in}</style>
 </head><body>
 <div class="app">
@@ -1468,7 +1476,11 @@ const titleOf=c=>codes().get(c)||c;
 
 /* ---------- money and lines ---------- */
 const T=c=>TYPES[c.type]||TYPES.other;
-function gross(c){return c.cancelled?0:r2(c.items.reduce((a,i)=>a+num(i.q)*num(i.c),0))}
+/* Version 44: the amount of a check is the sum of its lines as printed (each rounded to the centavo), so the check, the Summary of Expenses and
+   the Liquidation Report always agree. Checks made before that keep their amounts exactly as they were. */
+const V44AT=Date.UTC(2026,11,30,0,12),cent=c=>{const t=madeAt(c.id);return t!=null&&t>=V44AT};
+const sumOf=(c,its)=>{const R=cent(c);return r2(its.reduce((a,i)=>{const v=num(i.q)*num(i.c);return a+(R?r2(v):v)},0))};
+function gross(c){return c.cancelled?0:sumOf(c,c.items)}
 function net(c){return c.cancelled?0:r2(gross(c)-num(c.tax))}
 /* A "line" is one receipt per account code: items sharing supplier, OR number and code collapse into one line. */
 /* Proof of payment: an official receipt or invoice, or, when the payee has none (a laborer, for example), the Acknowledgment Receipt
@@ -1497,7 +1509,7 @@ function byCode(ls){const m=new Map();ls.forEach(L=>{const o=m.get(L.code)||{cod
    Additional MOOE, SBFP…: its checks carry c.fund). Every fund goes into the school's one LBP account and checkbook, so the Check Disbursement
    Record, the bank reconciliation and the RAAF cover them all; each fund has its own register, Liquidation Report and deadline (DO 29 s. 2019:
    one Cash Disbursements Register for the School MOOE and one for each program fund, per month). */
-function qOf(s){const y=s.slice(0,4),m=+s.slice(5,7);return y+'-Q'+Math.ceil(m/3)}
+function qOf(s){s=String(s||'');const y=s.slice(0,4),m=+(s.length>10?s.slice(-5,-3):s.slice(5,7));return y+'-Q'+Math.ceil(m/3)}
 const FUNDKINDS={addmooe:{label:'Additional MOOE',short:'ADD’L MOOE',code:'1990101000',adv:'Advances for Operating Expenses',sh:1},
  /* version 37: integrated schools liquidate each level's MOOE on its own, from the same bank account and checkbook (like a special fund) */
  elem:{label:'Regular MOOE – Elementary',short:'ELEM MOOE',code:'1990101000',adv:'Advances for Operating Expenses',sh:1,level:'Elementary School'},
@@ -1614,10 +1626,20 @@ function refNo(K,c,auto){const sfx=c._sfx||'';c=c._of||c;if(sfx)return refNo(K,c
  const i=list.indexOf(c);return dk.slice(0,7)+'-'+String((i<0?list.length:i)+1).padStart(3,'0')}
 
 /* ---------- rule checks ---------- */
-const oddYear=d=>!!d&&(+String(d).slice(0,4)<2000||+String(d).slice(0,4)>2100);
+const oddYear=d=>!!d&&(String(d).length>10||+String(d).slice(0,4)<2000||+String(d).slice(0,4)>2100);
 
 function sameNo(c){const no=String(c.no||'').trim();return no?DB.checks.filter(k=>k!==c&&k.id!==c.id&&String(k.no||'').trim()===no):[]}
-function warnings(c){const w=[],t=T(c),r=R();const dup=sameNo(c);if(dup.length)w.push('Check number '+c.no+' is also typed on another check ('+(dup[0].payee||'no payee yet')+(dup[0].date?', '+shortD(ckD(dup[0])||dup[0].date):'')+'). Each check needs its own number; correct one of them.');if(!c.date)return w;
+/* version 44: slips of the finger seen in real records. Reminders only. */
+function slips(c){const w=[],dg=x=>String(x||'').replace(/\D/g,''),p=String(c.payee||'').trim(),n=dg(c.no);
+ if(p&&/^[\d\s.,\/-]+$/.test(p))w.push(`The payee is only a number (${p}). Type the name of the store or person paid.`);
+ if(n&&/^[\d\s-]+$/.test(String(c.no).trim())){const L={};DB.checks.forEach(k=>{if(k!==c&&/^[\d\s-]+$/.test(String(k.no||'').trim())){const z=dg(k.no).length;L[z]=(L[z]||0)+1}});
+  const top=Object.keys(L).sort((a,b)=>L[b]-L[a])[0];if(top&&L[top]>=2&&+top!==n.length&&!(L[n.length]>=L[top]/2))w.push(`Check number ${c.no} has ${n.length} digits, but your other checks have ${top}. Compare it with the check.`)}
+ if(c.date&&!oddYear(c.date)&&Math.abs(+c.date.slice(0,4)-new Date().getFullYear())>1&&!DB.sample)w.push(`The check date is in ${c.date.slice(0,4)}. Check the year.`);
+ if(!c.cancelled&&n&&p&&c.date&&String(c.purpose||'').trim()&&!gross(c))w.push('This check has no amount yet.');
+ if(!c.cancelled&&(c.items||[]).some(i=>num(i.q)<0||num(i.c)<0))w.push('A line has a minus amount.');
+ if(!c.cancelled&&gross(c)>0&&num(c.tax)>=gross(c))w.push('The tax withheld is not less than the amount of the purchase.');
+ return w}
+function warnings(c){const w=slips(c),t=T(c),r=R();const dup=sameNo(c);if(dup.length)w.push('Check number '+c.no+' is also typed on another check ('+(dup[0].payee||'no payee yet')+(dup[0].date?', '+shortD(ckD(dup[0])||dup[0].date):'')+'). Each check needs its own number; correct one of them.');if(!c.date)return w;
  /* dates saved with a half-typed year (before version 22 the year could stop at 0002 or 0020) */
  [['the check date',c.date],['the OR / invoice date',c.invDate],['the start of the service period',c.pFrom],['the end of the service period',c.pTo],['the date of travel',c.tdate],['the last day of travel',c.tdate2],['the PR date',c.prDate]].forEach(([l,d])=>{if(oddYear(d))w.push(`Check the year of ${l}: ${longD(d)}. Type the whole year, for example 2026.`)});
  (c.items||[]).forEach((it,i)=>{if(oddYear(it.dt))w.push(`Line ${i+1}${it.ref?' (OR '+it.ref+')':''}: its date ${longD(it.dt)} has a wrong year. Type the whole year, for example 2026.`)});
@@ -1766,7 +1788,7 @@ function syncQP(c){[0,1].forEach(j=>{if(qpHas(c,j)&&c.quotes[j])c.quotes[j].a=qp
    A supplier whose prices per item were not typed shows its total quote only (on a one-item purchase that is also the item's amount).
    Three supplier columns are always printed, blank while not known, so a canvass can still be written in by hand. */
 function aoqSup(c){const its=c.items.filter(i=>i.d),one=its.length===1;
- return [{s:c.payee,ad:c.addr||'',j:-1,amt:it=>r2(num(it.q)*num(it.c)),t:r2(its.reduce((a,it)=>a+num(it.q)*num(it.c),0))},
+ return [{s:c.payee,ad:c.addr||'',j:-1,amt:it=>r2(num(it.q)*num(it.c)),t:sumOf(c,its)},
   ...[0,1].filter(j=>c.quotes[j]&&c.quotes[j].s).map(j=>{const q=c.quotes[j],per=qpHas(c,j);
    return {s:q.s,ad:q.ad||'',j,per,amt:it=>per?(qpOf(it,j)?r2(num(it.q)*qpOf(it,j)):0):(one?num(q.a):0),t:per?qpTotal(c,j):num(q.a)}})]
   .sort((a,b)=>(a.t||9e15)-(b.t||9e15))}
@@ -1952,7 +1974,7 @@ F.LS=(c,x)=>{const g=travelSigs(c),list=s=>String(s||'').split(/\s*;\s*/).filter
  <div class="sigs">${sig('',c.payee,'Signature and printed name of requesting official / employee · Date: '+longD(x.LS))}${sig('Approved:',g.ls[0],(g.ls[1]?g.ls[1]+' · ':'')+'Head of Office · Date: __________')}</div>
  <div class="ftitle" style="font-size:11pt">CERTIFICATION</div><p class="small">This is to certify that the above employee appeared in this Office for the above purpose.</p>
  <table><tr><th>Signature over printed name</th><th>Position</th><th style="width:22%">Date</th></tr>${cert}</table><p class="small">(This portion is filled out by the official or authorized personnel of the office visited.)</p>`)};
-F.IT=(c,x)=>{const s=S(),g=travelSigs(c),its=c.items.filter(i=>i.d),tot=r2(its.reduce((a,i)=>a+num(i.q)*num(i.c),0));
+F.IT=(c,x)=>{const s=S(),g=travelSigs(c),its=c.items.filter(i=>i.d),tot=sumOf(c,its);
  return sheet(`<div class="fhead"><div>Department of Education</div><div>${esc(s.region)}</div><div>DIVISION OF ${esc(up(s.division))}</div></div><div class="ftitle">ITINERARY OF TRAVEL</div><p class="r">Date: <b>${longD(x.IT)}</b></p>
  <table class="nb"><tr><td>Name: <b>${esc(c.payee)}</b></td><td>Position: <b>${esc(c.tpos)}</b></td><td>Monthly salary: <b>${num(c.tsal)?'₱ '+peso(c.tsal):''}</b></td></tr><tr><td colspan="2">Home address: ${esc(c.thome)}</td><td>Station/School: ${esc(s.school)}</td></tr><tr><td colspan="3">Purpose of travel: <b>${esc(c.purpose)}</b></td></tr></table>
  <table><tr><th rowspan="2">Date</th><th rowspan="2">Places to be visited</th><th colspan="2">Time</th><th rowspan="2">Means of transportation</th><th colspan="2">Allowable expenses</th><th rowspan="2">Total</th></tr><tr><th>Departure</th><th>Arrival</th><th>Transportation</th><th>DTE</th></tr>
@@ -1965,7 +1987,7 @@ F.CTC=(c,x)=>{const g=travelSigs(c);return sheet(`<div class="r small">APPENDIX 
  <p>Explanation or justification: <span class="blank" style="min-width:60%"></span></p><p>Evidence of travel attached hereto: <span class="blank" style="min-width:55%"></span></p>
  <div class="sigs"><div></div>${sig('Respectfully submitted:',c.payee,c.tpos)}</div><p class="small">On evidence and information of which I have knowledge, the travel was actually undertaken.</p>
  <div class="sigs"><div></div>${sig('Approved:',g.ctc[0],g.ctc[1])}</div>`)};
-F.CENRR=(c,x)=>{const s=S(),its=c.items.filter(i=>i.d&&!String(i.ref||'').trim()),tot=r2(its.reduce((a,i)=>a+num(i.q)*num(i.c),0));
+F.CENRR=(c,x)=>{const s=S(),its=c.items.filter(i=>i.d&&!String(i.ref||'').trim()),tot=sumOf(c,its);
  return sheet(`<div class="fhead"><div>DEPARTMENT OF EDUCATION</div><div>DIVISION OF ${esc(up(s.division))}</div><div>${esc(s.divAddress||'')}</div></div><div class="ftitle">CERTIFICATE OF EXPENSES NOT REQUIRING RECEIPTS</div><p class="c small">Pursuant to COA Circular No. 2017-001 dated June 19, 2017</p>
  <table class="nb"><tr><td>Name of employee: <b>${esc(c.payee)}</b></td><td>Employee No.: <span class="blank"></span></td></tr><tr><td>Office: ${esc(s.school)}</td><td>Division/District: ${esc(s.division)} / ${esc(distLine(s.district))}</td></tr></table>
  <table><tr><th style="width:16%">Date</th><th>Particulars</th><th style="width:22%">Mode of transportation</th><th style="width:16%">Amount (₱)</th></tr>${its.map(it=>`<tr><td class="c">${shortD(it.dt||c.tdate)}</td><td>${esc(it.d)}</td><td>${esc(it.u||'Public utility vehicle')}</td><td class="money">${peso(num(it.q)*num(it.c))}</td></tr>`).join('')}${pad(its.length,6,6)}
@@ -1985,7 +2007,8 @@ function monthOf(m){DB.months=DB.months||{};return DB.months[m]||(DB.months[m]={
 function monthList(){const s=new Set();DB.checks.forEach(c=>{if(c.date&&!unpaid(c))s.add(mKey(c.date))});[...Object.values(DB.ca||{}),...Object.values(DB.funds||{})].forEach(a=>{if(a.adaDate&&num(a.amount))s.add(mKey(a.adaDate))});Object.keys(DB.months||{}).forEach(m=>s.add(m));
  const t=mKey(iso(new Date()));s.add(t);s.add(mShift(t,-1));return [...s].filter(m=>/^\d{4}-\d{2}$/.test(m)).sort()}
 /* cash advance balance at the start of a quarter: the "unliquidated from previous ADA" typed for it, or what the previous quarter left */
-function qOpen(q){if(isF(q))return 0;const a=caOf(q);if(num(a.prevAmt))return num(a.prevAmt);const i=qInfo(q),pq=qOf(iso(new Date(i.y,(i.n-1)*3-1,1)));
+
+function qOpen(q){if(isF(q))return 0;const a=caOf(q);if(num(a.prevAmt))return num(a.prevAmt);if(window.PORTAL&&q==='2027-Q1'&&!DB.checks.some(c=>!c.fund&&c.date&&qOf(c.date)==='2026-Q4'&&cent(c)))return 0;const i=qInfo(q),pq=qOf(iso(new Date(i.y,(i.n-1)*3-1,1)));
  if(DB.ca[pq]||checksInQ(pq).length){const left=r2(caTotal(pq)-paidInQ(pq).reduce((x,c)=>x+net(c),0));return left>0?left:0}return 0}
 /* the books for one month: balance forwarded, the cash advance received, the checks issued and the balance at the end */
 function mBook(m,k){const i=mInfo(m);
@@ -2139,7 +2162,7 @@ function vMonth(){const ms=monthList();if(!curM||!ms.includes(curM)){const t=mKe
  <label>Cash advance recorded but not yet in the bank (₱)<input id="m-dit" type="number" step="any" value="${esc(mo.dit)}"></label>
  <label>Bank error (+ understated, − overstated) (₱)<input id="m-err" type="number" step="any" value="${esc(mo.err)}"></label>
  <label>Register no.<input id="m-reg" value="${esc(mo.regNo)}" placeholder="${i.y}-${pz(i.mo,2)}-${pz(i.mo,3)}"></label>
- <label>Date sent to the Accounting Unit<input id="m-sent" type="date" value="${esc(mo.sent)}"></label></div></div>
+ <label>Date sent to the Accounting Unit<input id="m-sent" type="date" max="2100-12-31" value="${esc(mo.sent)}"></label></div></div>
  <div class="stat"><div><b>₱ ${peso(r.agency)}</b><span>Books: Check Disbursement Record (with the ₱${peso(r.mb)} maintaining balance)</span></div><div><b>${r.has?'₱ '+peso(r.bank):'—'}</b><span>Bank: weAccess</span></div><div><b>₱ ${peso(r.outT)}</b><span>Outstanding checks (${r.out.length})</span></div><div><b>${r.has?(r.ok?'Balanced':'₱ '+peso(Math.abs(r.diff))+' off'):'—'}</b><span>Adjusted balances</span></div></div>
  ${wbox(mWarnings(m))}
  <div class="card"><h3 style="margin-top:0">Checks the bank has paid</h3><p class="note">Tick each check that appears on the weAccess statement for ${esc(i.label)} or earlier. The ones left unticked are the outstanding checks (Schedule 1).</p>
@@ -2147,7 +2170,7 @@ function vMonth(){const ms=monthList();if(!curM||!ms.includes(curM)){const t=mKe
  <div class="mlist">${pool.map(c=>`<label class="chk"><span><input type="checkbox" data-cl="${c.id}" ${cl.has(c.id)?'checked':''}> ${esc(c.no)} · ${shortD(c.date)} · ${esc(c.payee)} · ₱${peso(net(c))}</span></label>`).join('')||'<p class="note">No checks to reconcile.</p>'}</div>
  ${pool.length?`<p><button id="m-all">All of these are on the statement</button></p>`:''}</div>
  <div class="card"><h3 style="margin-top:0">The bank’s own entries this month</h3><p class="note">Interest, tax withheld, bank charges and the interest returned to the Treasury, as shown on the weAccess statement. They stay on the reconciliation until they add up to zero.</p>
- <div style="overflow-x:auto"><table class="mitems"><tr><th>Date</th><th>Entry</th><th>Description (optional)</th><th>Amount</th><th></th></tr>${(mo.items||[]).map((it,j)=>`<tr><td><input type="date" data-mi="${j}" data-f="d" value="${esc(it.d)}"></td><td><select data-mi="${j}" data-f="k">${Object.entries(BK).map(([k,v])=>`<option value="${k}" ${k===it.k?'selected':''}>${v[0]}</option>`).join('')}</select></td><td><input data-mi="${j}" data-f="desc" value="${esc(it.desc)}"></td><td><input type="number" step="any" data-mi="${j}" data-f="a" value="${esc(it.a)}"></td><td><button data-mdel="${j}">Remove</button></td></tr>`).join('')}</table></div>
+ <div style="overflow-x:auto"><table class="mitems"><tr><th>Date</th><th>Entry</th><th>Description (optional)</th><th>Amount</th><th></th></tr>${(mo.items||[]).map((it,j)=>`<tr><td><input type="date" max="2100-12-31" data-mi="${j}" data-f="d" value="${esc(it.d)}"></td><td><select data-mi="${j}" data-f="k">${Object.entries(BK).map(([k,v])=>`<option value="${k}" ${k===it.k?'selected':''}>${v[0]}</option>`).join('')}</select></td><td><input data-mi="${j}" data-f="desc" value="${esc(it.desc)}"></td><td><input type="number" step="any" data-mi="${j}" data-f="a" value="${esc(it.a)}"></td><td><button data-mdel="${j}">Remove</button></td></tr>`).join('')}</table></div>
  <p><button id="m-add">Add a bank entry</button></p></div>
  <div class="docpick" style="margin:12px 0">${Object.entries(MDOCS).map(([k,v])=>`<label><input type="checkbox" data-md="${k}" ${mpick[k]?'checked':''}>${v}</label>`).join('')}</div>
  <div class="row"><button class="primary" id="printM">Print ${n} page${n===1?'':'s'}</button><button id="xlM">Download Excel (editable)</button></div>
@@ -2415,7 +2438,7 @@ function powCard(q){const P=powsOf(q);
 function powEd(q,p,i){const T=powTot(p),its=p.items||[],ln=(caOf(q).rq||[]).find(l=>l.pow===p.id),cell=(j,k,v,o='')=>`<input data-pwi="${i}" data-j="${j}" data-k="${k}" value="${esc(v==null?'':v)}" ${o}>`;
  return `<div class="powed"><h4>POW No. ${esc(powNoOf(q,p,i))}${p.proj?' · '+esc(p.proj):''}</h4><div class="grid">
  <label class="span2">Project<input data-pw="${i}" data-f="proj" value="${esc(p.proj||'')}" placeholder="e.g. Repair of two (2) windows of the school clinic"></label><label>POW No.<input data-pw="${i}" data-f="no" value="${esc(p.no||'')}" placeholder="${esc(powNo0(q,i))}"></label>
- <label>Location<input data-pw="${i}" data-f="loc" value="${esc(p.loc||'')}" placeholder="${esc(powLoc0())}"></label><label>Source of fund<input data-pw="${i}" data-f="src" value="${esc(p.src||'')}" placeholder="${esc(liqName(q))}"></label><label>Labor (% of the materials)<input type="number" step="any" data-pw="${i}" data-f="labPct" value="${esc(p.labPct==null?'':p.labPct)}" placeholder="40"></label><label>Approved by the Division Engineer on<input type="date" data-pw="${i}" data-f="date" value="${esc(p.date||'')}"></label></div>
+ <label>Location<input data-pw="${i}" data-f="loc" value="${esc(p.loc||'')}" placeholder="${esc(powLoc0())}"></label><label>Source of fund<input data-pw="${i}" data-f="src" value="${esc(p.src||'')}" placeholder="${esc(liqName(q))}"></label><label>Labor (% of the materials)<input type="number" step="any" data-pw="${i}" data-f="labPct" value="${esc(p.labPct==null?'':p.labPct)}" placeholder="40"></label><label>Approved by the Division Engineer on<input type="date" max="2100-12-31" data-pw="${i}" data-f="date" value="${esc(p.date||'')}"></label></div>
  <div class="tablewrap"><table class="items edit powe"><thead><tr><th>#</th><th style="min-width:220px">Description</th><th>Unit</th><th>Qty</th><th>Material unit cost</th><th>Labor unit cost</th><th class="amt">Material</th><th class="amt">Labor</th><th class="amt">Total</th><th></th></tr></thead><tbody>
  ${its.map((it,j)=>{const lb=powLab(p,it),qq=num(it.q),tm=r2(qq*num(it.m)),tl=r2(qq*lb);return `<tr><td>${j+1}</td><td>${cell(j,'d',it.d,'aria-label="Description" style="width:100%"')}</td><td>${cell(j,'u',it.u,'aria-label="Unit" style="width:80px"')}</td><td>${cell(j,'q',it.q,'type="number" step="any" aria-label="Quantity" style="width:70px"')}</td>
   <td>${cell(j,'m',it.m,'type="number" step="any" aria-label="Material unit cost" style="width:100px"')}</td><td>${cell(j,'l',it.l,`type="number" step="any" aria-label="Labor unit cost" style="width:100px" placeholder="${peso(r2(num(it.m)*powPct(p)/100))}"`)}</td>
@@ -2450,7 +2473,7 @@ function powPick(c){const k=c.fund?'F:'+c.fund:c.date?qOf(c.date):'',L=powAll().
  return `<label class="span2">Program of Works<select id="f-pow"><option value="">None</option>${L.map(x=>`<option value="${esc(x.p.id)}" ${c.pow===x.p.id?'selected':''}>${esc(powNoOf(x.q,x.p,x.i))}${x.p.proj?' – '+esc(x.p.proj):''} (${esc(qInfo(x.q).label)})</option>`).join('')}</select></label>
  ${cur&&n&&c.type!=='replabor'?`<div class="span2" style="align-self:end"><span id="powFillW"><button id="powFill">Use the ${n} material${n>1?'s':''} of the Program of Works as the lines</button></span></div>`:''}`}
 /* only the lines charged to the check's own account code count (repairs of buildings, of furniture): other supplies paid by the same check are not the POW's */
-const powPaid=k=>{const t=T(k);return t.bills||t.multi?gross(k):r2(k.items.filter(it=>(it.a||t.code)===t.code).reduce((a,it)=>a+num(it.q)*num(it.c),0))};
+const powPaid=k=>{const t=T(k);return t.bills||t.multi?gross(k):sumOf(k,k.items.filter(it=>(it.a||t.code)===t.code))};
 function powWarn(c){const x=powById(c.pow);if(!x||c.cancelled)return [];const T=powTot(x.p),lab=c.type==='replabor',mates=DB.checks.filter(k=>k.pow===c.pow&&!k.cancelled&&(k.type==='replabor')===lab),
   spent=r2(mates.reduce((a,k)=>a+powPaid(k),0)),cap=lab?T.l:T.m;
  const w=cap&&spent>cap+0.004?[`The ${lab?'labor':'materials'} paid for POW No. ${powNoOf(x.q,x.p,x.i)} (₱${peso(spent)}${mates.length>1?`, ${mates.length} checks`:''}) is more than the ₱${peso(cap)} in the Program of Works.`]:[];
@@ -2472,11 +2495,13 @@ function cellOf(v){if(v===null||v===undefined)return {t:'',n:null};
  if(v instanceof Date)return {t:iso(new Date(v.getUTCFullYear(),v.getUTCMonth(),v.getUTCDate())),n:null,d:true};
  if(typeof v==='object'){if(Array.isArray(v.richText))v=v.richText.map(x=>x.text).join('');else if('result' in v)return cellOf(v.result);else if('text' in v)v=v.text;else if(v.error)return {t:'',n:null};else v=''}
  if(typeof v==='number')return {t:String(v),n:v};
- const t=String(v).replace(/\s+/g,' ').trim(),m=t.replace(/[₱,\s]|^P(?=\d)|^PHP/gi,'');return {t,n:/^-?\d+(\.\d+)?$/.test(m)?parseFloat(m):null}}
+ const t=String(v).replace(/\s+/g,' ').trim(),m=t.replace(/^(₱|php\.?|p(?=[\s\d]))\s*(?=[\d.])/i,'').replace(/(\.|\/)-+$/,'').replace(/[₱,\s]/g,'').replace(/^\.(?=\d)/,'0.');return {t,n:/^-?\d+(\.\d+)?$/.test(m)?parseFloat(m):null}}
+const ymd=(y,m,d)=>{const D=new Date(y,m-1,d);return y>=1990&&y<=2100&&D.getMonth()===m-1&&D.getDate()===d?iso(D):''};
 function dateOf(x){if(!x)return '';if(x.d)return x.t;const t=String(x.t||'').trim();let m;
- if((m=t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)))return iso(new Date(+m[1],+m[2]-1,+m[3]));
- if((m=t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/))){const y=+m[3]<100?2000+(+m[3]):+m[3];return iso(new Date(y,+m[1]-1,+m[2]))}
- const d=new Date(t);return isNaN(d)?'':iso(d)}
+ if(/^\d+(\.\d+)?$/.test(t)){const n=+t;if(n<=30000||n>=80000)return '';const d=new Date(Date.UTC(1899,11,30)+Math.floor(n)*864e5);return ymd(d.getUTCFullYear(),d.getUTCMonth()+1,d.getUTCDate())}
+ if((m=t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)))return ymd(+m[1],+m[2],+m[3]);
+ if((m=t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/))){const y=+m[3]<100?2000+(+m[3]):+m[3];return +m[1]>12&&+m[2]<=12?ymd(y,+m[2],+m[1]):ymd(y,+m[1],+m[2])}
+ const d=new Date(t);if(isNaN(d)||!/\d/.test(t))return '';const hasY=/\b\d{4}\b/.test(t)||/[-\s,/.'’]\d{2}$/.test(t)&&(t.match(/\d+/g)||[]).length>1;return ymd(hasY?d.getFullYear():+String(DB.period&&!isF(DB.period)?DB.period:iso(new Date())).slice(0,4),d.getMonth()+1,d.getDate())}
 const HEAD_RX={desc:/descr|particular|^items?$|^articles?$/i,qty:/^qty|quantit|^no\.? of/i,cost:/unit\s*(cost|price|value)|^price|^rate|^estimated\s*(unit\s*)?cost|^cost$/i,unit:/^unit(\s*of\s*(issue|measure))?$|^uom$/i,total:/total|amount/i};
 function headerCols(row){const col={};row.forEach((x,i)=>{const t=x.t.toLowerCase();if(!t||t.length>40)return;
   if(col.desc==null&&HEAD_RX.desc.test(t))col.desc=i;else if(col.qty==null&&HEAD_RX.qty.test(t))col.qty=i;else if(col.cost==null&&HEAD_RX.cost.test(t))col.cost=i;
@@ -2561,7 +2586,7 @@ async function readCheckFile(file){if(!/\.xlsx$/i.test(file.name||''))throw new 
    the Desk would make now; a sheet laid out differently (made by an older Desk) is skipped and named. Totals, amounts in words and other
    worked-out cells cannot come back; they are counted and named so nothing is lost silently. If the same thing was changed on the Data
    sheet too, the Data sheet wins. */
-const DESK_VER='1.0';
+const DESK_VER='1.1';
 /* a form cell's formula as a chain of fixed words and single values joined by &; null when it works something out (a total, words, a sum) */
 function fParts(fm){const F=String(fm||'').trim(),out=[];let d=0,q=false,b=0;const seg=[];
  for(let k=0;k<F.length;k++){const ch=F[k];if(ch==='"')q=!q;else if(!q&&ch==='(')d++;else if(!q&&ch===')')d--;else if(!q&&d===0&&ch==='&'){seg.push(F.slice(b,k));b=k+1}}seg.push(F.slice(b));
@@ -2799,6 +2824,10 @@ async function blankPR(){const wb=new ExcelJS.Workbook(),s=DB.settings;const ws=
 function setPaper(){const p=S().paper;document.body.classList.toggle('paper-a4',p==='a4');document.body.classList.toggle('paper-long',p==='long');
  const sz=p==='a4'?'210mm 297mm':p==='long'?'8.5in 13in':'8.5in 11in',lz=p==='a4'?'297mm 210mm':p==='long'?'13in 8.5in':'11in 8.5in';
  $('#pagesize').textContent=`@page{size:${sz};margin:.45in}@page land{size:${lz};margin:.4in}`}
+/* Version 44: Chrome changes the number in an amount box when the mouse wheel is turned or an up/down arrow is pressed while the cursor is in it
+   (24,000 became 23,997 while the page was only being scrolled). The wheel now just scrolls, and the arrows do nothing there. */
+document.addEventListener('wheel',e=>{const a=document.activeElement;if(a&&a===e.target&&a.type==='number')a.blur()},{passive:true,capture:true});
+document.addEventListener('keydown',e=>{if((e.key==='ArrowUp'||e.key==='ArrowDown')&&e.target&&e.target.type==='number')e.preventDefault()},true);
 /* Typing a date. Chrome sends "input" and "change" at every digit (the year 2026 arrives as 0002, 0020, 0202, 2026; a month 10 as 01,
    then 10), and the Desk redrew the page on "change", so typing stopped after one digit and the box was rebuilt with year 0002.
    Now, while a person types in a date box, those events are held; when they leave the box (or press Enter) one "input" and one
@@ -2810,9 +2839,36 @@ const isDateBox=el=>!!el&&el.tagName==='INPUT'&&el.type==='date';
 const typingDate=()=>!!inDate&&!!inDate.__typing&&inDate.isConnected;
 document.addEventListener('focusin',e=>{if(isDateBox(e.target)){if(inDate!==e.target)e.target.__orig=e.target.value;inDate=e.target}},true);
 /* a year left half-typed (0002, 0020, 0202) is not saved: the box goes back to what it had */
-function commitDate(el){if(!el.__dirty)return;el.__dirty=false;el.__typing=false;const y=+String(el.value).slice(0,4);
+function commitDate(el){if(!el.__dirty)return;el.__dirty=false;el.__typing=false;
+ /* version 44: one digit too many (20265) used to be saved, and the check went to a quarter that does not exist */
+ const m5=/^(\d{4})\d+(-\d\d-\d\d)$/.exec(el.value||'');if(m5){el.value=m5[1]+m5[2];if(+m5[1]>=1900&&+m5[1]<=2100)toast('The year had an extra digit. It is now '+m5[1]+'. Please check the date.')}
+ /* version 44: a date left unfinished, or one that does not exist (February 30), emptied the check date; the check then left the list and the
+    screen went to another check, where the person kept typing */
+ if(!el.value){const bad=el.validity&&el.validity.badInput,k=el.id==='f-date'&&DB.checks.find(x=>x.id===curId);if(el.__orig&&(bad||(k&&!k.start))){el.value=el.__orig;toast(bad?'That date is not complete or does not exist. The old date was put back. Please type it again.':'A check needs its date. The old date was put back.');return}}
+ const y=+String(el.value).slice(0,4);if(y>new Date().getFullYear()+3&&y<=2100){el.value=el.__orig||'';toast('Check the year: '+y+'? Please type the date again.');return}
  if(el.value&&(y<1900||y>2100)){el.value=el.__orig||'';toast('Type the whole year, for example 2026.');return}['input','change'].forEach(t=>{const ev=new Event(t,{bubbles:true});ev.__late=1;el.dispatchEvent(ev)})}
 function releaseRender(){dateHold=false;if(heldRender&&!typingDate()){heldRender=false;lateWant=true;lateDraw()}}
+/* Version 44: a form only a little longer than its paper is printed slightly smaller, so that its last signature or footer does not go alone to
+   another page. Forms that fit are not touched. Returns the number of pages that will be printed. */
+const PAPERIN={long:[8.5,13],a4:[210/25.4,297/25.4],letter:[8.5,11]};
+function fitSheets(root,paper,side){side=side||0;const all=root?[...root.querySelectorAll('.sheet')]:[];if(!all.length)return 0;const P=PAPERIN[paper]||PAPERIN.letter,y=window.scrollY;
+ const size=s=>s.classList.contains('land')?[(P[1]-.8)*96-side,(P[0]-.8)*96-3]:[(P[0]-.9)*96-side,(P[1]-.9)*96-3];
+ const tall=s=>{const t=s.getBoundingClientRect().top;let b=t;for(const k of s.children)b=Math.max(b,k.getBoundingClientRect().bottom);return b-t};
+ let pages=0;root.classList.add('fitm');
+ try{const dim=all.map(size);all.forEach((s,i)=>{s.classList.remove('fit','multi');s.style.removeProperty('--fit');s.style.setProperty('--pw',dim[i][0]+'px')});
+  const h=all.map(tall);
+  all.forEach((s,i)=>{const [w,H]=dim[i];if(h[i]<=H){pages++;return}
+   /* a list that runs over several pages repeats its column headings, and is shrunk a little only when that saves a nearly empty page */
+   let k=Math.ceil(h[i]/H),hh=0;const try1=k===2&&h[i]<=H*1.45;
+   if(try1)for(let f=.98;f>=.76;f=Math.round((f-.02)*100)/100){s.style.setProperty('--pw',w/f+'px');if(tall(s)*f<=H-9){s.style.setProperty('--fit',f);s.classList.add('fit');pages++;return}}
+   s.classList.add('multi');s.querySelectorAll('table.reg,table.soe').forEach(t=>{if(!t.tHead){const r=[];for(const x of t.rows){if([...x.cells].every(c=>c.tagName==='TH'))r.push(x);else break}if(r.length&&r.length<t.rows.length-2){const th=document.createElement('thead');r.forEach(x=>th.appendChild(x));t.insertBefore(th,t.firstChild)}}if(t.tHead)hh=Math.max(hh,t.tHead.getBoundingClientRect().height)});
+   done:for(const t of [k-1,k,k+1])if(t>1)for(let f=1;f>=.86;f=Math.round((f-.02)*100)/100){s.style.setProperty('--pw',w/f+'px');if(tall(s)*f<=t*(H-50)-(t-1)*hh*f){if(f<1){s.style.setProperty('--fit',f);s.classList.add('fit')}k=t;break done}}
+   pages+=k});
+  all.forEach(s=>s.style.removeProperty('--pw'))
+ }finally{root.classList.remove('fitm');if(window.scrollY!==y)window.scrollTo(0,y)}return pages}
+const fitNow=()=>fitSheets(document.querySelector('.sheets'),S().paper,24);
+let fitT=0;function fitSoon(){const b=document.querySelector('#printBtn,#printQ,#printM');if(!b)return;clearTimeout(fitT);fitT=setTimeout(()=>{if(document.querySelector('.sheets .sheet')&&b.isConnected){const n=fitNow();if(n)b.textContent=`Print ${n} page${n===1?'':'s'}`}},120)}
+window.addEventListener('beforeprint',()=>{try{fitNow()}catch(e){}});
 function renderNow(){dateHold=false;heldRender=false;drawNow=true;try{render()}finally{drawNow=false}}
 ['input','change'].forEach(t=>document.addEventListener(t,e=>{const el=e.target;if(!isDateBox(el)||e.__late)return;
  if(e.isTrusted&&inDate===el){e.stopImmediatePropagation();el.__dirty=true;el.__typing=true;return}
@@ -2852,29 +2908,36 @@ function focusBack(){const k=focusWant;if(!k)return;const m=$('#main'),a=documen
  if(k.s0!=null){try{el.setSelectionRange(k.s0,k.s1)}catch(e){}}else if(el.type==='number'){if(k.tab||!+el.value)el.select();else{const v=el.value;el.value='';el.value=v}}}
 function render(){if(drawing){lateWant=true;setTimeout(lateDraw,0);return}if(typingDate()||dateHold){heldRender=true;return}if(txtChange&&!drawNow){lateWant=true;if(!ptrDown)setTimeout(lateDraw,0);return}heldRender=false;lateWant=false;focusWant=focusNote();{const d1=document.getElementById('ckMore'),d2=document.getElementById('edMore');if(d1)ckMore=d1.open;if(d2)edMore=d2.open}document.querySelectorAll('.nav').forEach(b=>{const on=b.dataset.v===view;b.classList.toggle('on',on);if(on){const n=b.parentElement;if(n.scrollWidth>n.clientWidth)n.scrollLeft=b.offsetLeft-n.offsetLeft-20}});$('#schoolName').textContent=(S().school?S().school+' · ':'')+'Version '+DESK_VER;setPaper();
  const rl=$('#railLogo');if(rl){const lg=logoSrc();if(lg){if(rl.getAttribute('src')!==lg)rl.src=lg;rl.hidden=false}else{rl.hidden=true;rl.removeAttribute('src')}}
- drawing=true;try{$('#main').innerHTML=({checks:vChecks,docs:vDocs,quarter:vQuarter,month:vMonth,setup:vSetup,help:vHelp})[view]();bind[view]&&bind[view]()}finally{drawing=false}focusBack()}
+ drawing=true;try{$('#main').innerHTML=({checks:vChecks,docs:vDocs,quarter:vQuarter,month:vMonth,setup:vSetup,help:vHelp})[view]();bind[view]&&bind[view]()}finally{drawing=false}fitSoon();focusBack()}
 const bind={month:bindMonth,help:bindHelp};
 
 function vHelp(){HP.focus=!!(document.activeElement&&document.activeElement.id==='hpQ');return '<div id="hpRoot" class="noprint"></div>'}
 function bindHelp(){helpView($('#hpRoot'),{who:'all'});
  if(HP.focus){const i=$('#hpQ');if(i){i.focus();const n=i.value.length;try{i.setSelectionRange(n,n)}catch(e){}}}}
 function banner(){return DB.sample?`<p class="note warn noprint">This is an example with a made-up school, people and suppliers. Look around and print freely.</p>`:''}
-function quarters(){const s=new Set(DB.checks.filter(c=>c.date&&!c.fund).map(c=>qOf(c.date)));Object.keys(DB.ca).forEach(q=>s.add(q));s.add(!DB.period||isF(DB.period)?qOf(iso(new Date())):DB.period);return [...s].sort().reverse()}
-const qSelect=id=>`<select id="${id}"><optgroup label="Regular MOOE">${quarters().map(q=>`<option value="${q}" ${q===DB.period?'selected':''}>${qInfo(q).label}</option>`).join('')}</optgroup>${fundKeys().length?`<optgroup label="Special funds">${fundKeys().map(k=>`<option value="${k}" ${k===DB.period?'selected':''}>${esc(fundLabel(fundOf(k)))}${fundOf(k).ada?' · ADA '+esc(fundOf(k).ada):''}</option>`).join('')}</optgroup>`:''}<option value="__new">+ Record a special fund release…</option></select>`;
+function quarters(){const s=new Set(DB.checks.filter(c=>c.date&&!c.fund).map(c=>qOf(c.date)));Object.keys(DB.ca).forEach(q=>{if(q<=qOf(iso(new Date()))||Object.values(DB.ca[q]||{}).some(v=>Array.isArray(v)?v.length:v))s.add(q)});s.add(!DB.period||isF(DB.period)?qOf(iso(new Date())):DB.period);return [...s].sort().reverse()}
+/* version 44: the four quarters before this one can always be chosen, also when nothing is entered in them yet */
+function earlierQ(){const have=new Set(quarters()),o=[],d=new Date();for(let i=0;i<5;i++){const q=qOf(iso(new Date(d.getFullYear(),d.getMonth()-i*3,1)));if(!have.has(q))o.push(q)}return o}
+const qSelect=id=>`<select id="${id}"><optgroup label="Regular MOOE">${quarters().map(q=>`<option value="${q}" ${q===DB.period?'selected':''}>${qInfo(q).label}</option>`).join('')}</optgroup>${(o=>o.length?`<optgroup label="Earlier quarters">${o.map(q=>`<option value="${q}">${qInfo(q).label}</option>`).join('')}</optgroup>`:'')(earlierQ())}${fundKeys().length?`<optgroup label="Special funds">${fundKeys().map(k=>`<option value="${k}" ${k===DB.period?'selected':''}>${esc(fundLabel(fundOf(k)))}${fundOf(k).ada?' · ADA '+esc(fundOf(k).ada):''}</option>`).join('')}</optgroup>`:''}<option value="__new">+ Record a special fund release…</option></select>`;
 const wbox=w=>w.length?`<div class="warnbox">${w.map(x=>`<div>${esc(x)}</div>`).join('')}<div style="font-size:12px;opacity:.8;margin-top:4px">These are reminders. You can still save and print.</div></div>`:'';
 
 /* version 43: what is opened stays open while the page redraws */
 let ckMore=false,edMore=false;
 document.addEventListener('toggle',e=>{const d=e.target;if(d&&d.id==='ckMore')ckMore=d.open;else if(d&&d.id==='edMore')edMore=d.open},true);
+function earlyBox(){if(isF(DB.period))return '';const d=new Date(),o=[];for(let i=1;i<5;i++)o.push(qOf(iso(new Date(d.getFullYear(),d.getMonth()-i*3,1))));
+ return `<div class="note" style="margin-top:12px"><b>Liquidating an earlier quarter?</b> Choose it here:</div><div class="row" style="margin:6px 0">${o.filter(q=>q!==DB.period).map(q=>`<button data-goq="${q}">${qInfo(q).label}</button>`).join('')}</div>`}
+document.addEventListener('click',e=>{const b=e.target&&e.target.closest&&e.target.closest('[data-goq]');if(b){DB.period=b.dataset.goq;save();render()}});
 function vChecks(){if(!DB.period)DB.period=quarters()[0];const list=checksInQ(DB.period),paid=list.filter(k=>!unpaid(k)),
+  undated=DB.checks.filter(k=>!k.fund&&!k.date),
   carried=isF(DB.period)?[]:DB.checks.filter(k=>!k.fund&&unpaid(k)&&k.date&&k.date<qInfo(DB.period).start).sort((a,b)=>a.date.localeCompare(b.date));
- if(!list.find(c=>c.id===curId)&&!carried.find(c=>c.id===curId))curId=list[0]?.id||carried[0]?.id||null;const c=DB.checks.find(x=>x.id===curId);
+ if(!list.find(c=>c.id===curId)&&!carried.find(c=>c.id===curId)&&!undated.find(c=>c.id===curId))curId=list[0]?.id||undated[0]?.id||carried[0]?.id||null;const c=DB.checks.find(x=>x.id===curId);
  const ckBtn=k=>`<button class="ck ${k.id===curId&&!startBox?'on':''} ${unpaid(k)?'open':''}" data-id="${k.id}"><span>${unpaid(k)?'<b>Not yet paid</b>':'Ck <b>'+esc(k.no)+'</b>'}</span><b>${k.cancelled?'Cancelled':'₱ '+peso(net(k))}</b><span class="p">${[k.payee||k.purpose,T(k).label,k.start&&unpaid(k)?DOCS[k.start.k]+' '+shortD(k.start.d):''].filter(Boolean).map(esc).join(' · ')}${warnings(k).length?' · ⚠':''}</span></button>`;
  return `<h1>Checks issued</h1><p class="sub">Enter each check once. The forms, reference numbers, dates, account codes and amounts in words are filled in for you.</p>${banner()}${rdBox()}${impBox()}${fixBox()}${soeBox()}
  <div class="split"><div class="list"><div class="row">${qSelect('qSel')}<button class="primary" id="newCk">New check</button><button id="startF">Start with a form</button></div>
  <details class="more" id="ckMore" ${ckMore?'open':''}><summary>More ways to add: photo or Excel</summary><div class="row" style="margin:8px 0 6px"><label class="filebtn" title="A check, receipt, purchase request, canvass or Summary of Expenses: whichever paper you have first">📷 Read a document<input type="file" data-rdfile="" accept="image/${'*'}" capture="environment" hidden></label><label class="filebtn" title="A photo or scan already on this phone or computer">🖼 Read a saved photo or scan<input type="file" data-rdfile="" accept="image/${'*'}" hidden></label></div>
  <div class="row"><label class="filebtn"><input type="file" id="prFile" accept=".xlsx,.csv" hidden><span>Bring in a PR from Excel</span></label><label class="filebtn"><input type="file" data-soefile="" accept=".xlsx,.csv,.tsv,.txt" hidden><span>Bring in a Summary of Expenses</span></label><button class="ghost" id="prBlank">Blank PR form (Excel)</button></div></details>
- ${list.map(ckBtn).join('')||(carried.length?'':'<p class="note">No checks this quarter yet.</p>')}
+ ${undated.length?`<p class="note" style="margin:6px 0"><b>No check date</b><br>Open it and type the check date. It then goes to its quarter.</p>${undated.map(ckBtn).join('')}`:''}
+ ${list.map(ckBtn).join('')||(carried.length||undated.length?'':'<p class="note">No checks this quarter yet.</p>'+earlyBox())}
  ${paid.length?`<p class="note">${paid.length} checks · ₱ ${peso(paid.reduce((a,k)=>a+net(k),0))} of ₱ ${peso(caTotal(DB.period))} disbursed</p>`:''}${list.length>paid.length?`<p class="note">${list.length-paid.length} not yet paid · ₱ ${peso(list.filter(unpaid).reduce((a,k)=>a+net(k),0))}</p>`:''}
  ${carried.length?`<p class="note" style="margin:14px 0 6px"><b>Started earlier, not yet paid</b><br>When the check is issued, open it and type the check number and date. It then moves to the quarter of the check.</p>${carried.map(ckBtn).join('')}`:''}</div>
  <div>${startBox?startCard():c?editor(c):'<div class="card"><p class="note">Add the first check for this quarter with “New check”, or “Start with a form” if a PR, PO, Authority to Travel or other form was made before the check.</p></div>'}</div></div>`}
@@ -2888,13 +2951,13 @@ function startCard(){const s=startBox,fs=startForms(s.type);if(!fs.includes(s.k)
  <p class="note" style="margin-top:0">Use this when a Purchase Request, Purchase Order, Job Order, Authority to Travel or other form is prepared weeks or months before the check. Print the form now. When the check is issued, type the check number and date on the same purchase.</p>
  <div class="grid"><label class="span2">Nature of expense<select id="st-type">${Object.entries(TYPES).filter(([k])=>startForms(k).length).map(([k,v])=>`<option value="${k}" ${k===s.type?'selected':''}>${esc(v.label)}</option>`).join('')}</select></label>
  <label>First form<select id="st-k">${fs.map(k=>`<option value="${k}" ${k===s.k?'selected':''}>${esc(DOCS[k])}</option>`).join('')}</select></label>
- <label>Date of that form<input type="date" id="st-d" value="${esc(s.d)}"></label>
+ <label>Date of that form<input type="date" max="2100-12-31" id="st-d" value="${esc(s.d)}"></label>
  ${fundKeys().length?`<label class="span2">Charged to<select id="st-fund"><option value="">Regular MOOE</option>${fundKeys().map(k=>`<option value="${k.slice(2)}" ${s.fund===k.slice(2)?'selected':''}>${esc(fundLabel(fundOf(k)))}</option>`).join('')}</select></label>`:''}
  <label class="span2">Purpose / particulars (you can also type it later)<textarea id="st-p">${esc(s.purpose)}</textarea></label></div>
  <p class="note">The ${esc(DOCS[s.k]||'form')} keeps this date.${before?' The forms before it count back from it, one working day each.':''}${trv?' The other travel forms follow the date of travel, which you type next.':' The forms after it follow it, one working day apart.'} You can change any date later under Form dates. The voucher and the other forms that go with the check are dated when you type the check number and date.</p>
  <div class="row"><button class="primary" id="st-go">Start</button><button class="ghost" id="st-x">Cancel</button></div></div>`}
 /* the OR fields of a check: a choice between an official receipt and an acknowledgment receipt; utilities enter one OR per bill instead */
-function orFields(c,t){const inv=lb=>`<label>${lb}<input id="f-invNo" value="${esc(c.invNo)}"></label><label>OR / invoice date<input id="f-invDate" type="date" value="${esc(c.invDate)}"></label>`;
+function orFields(c,t){const inv=lb=>`<label>${lb}<input id="f-invNo" value="${esc(c.invNo)}"></label><label>OR / invoice date<input id="f-invDate" type="date" max="2100-12-31" value="${esc(c.invDate)}"></label>`;
  if(t.bills)return c.invNo||c.invDate?inv('OR / invoice no. (for bills without their own OR below)'):'';
  if(t.multi||c.type==='travel')return inv('OR / invoice no.');const ar=noOR(c);
  return `<label>Proof of payment<select id="f-proof"><option value="">Official receipt / sales invoice</option><option value="AR" ${ar?'selected':''}>No OR: Acknowledgment Receipt</option></select></label>
@@ -2920,7 +2983,7 @@ function nextBillMonth(d){const m=String(d||'').match(/([A-Za-z]+)\s+(\d{4})/);i
 function billsRows(c){return `<div class="section" id="sec-items"><h3>Bills paid by this check</h3><p class="note" style="margin-top:0">One check can pay several months or several bills. Add a row for each official receipt: each row is listed on its own in the Summary of Expenses, the register, and the certifications.</p>
  <label style="max-width:440px;margin-bottom:10px">Period covered (on the certifications)<input id="f-period" value="${esc(c.period||'')}" placeholder="${esc(autoPeriod(c)||'e.g. August–October 2026')}"></label>
  <div class="tablewrap itemsw"><table class="items edit bills"><thead><tr><th style="min-width:180px">Billing month / period</th><th>OR / receipt no.</th><th>OR date</th><th>Amount</th><th></th></tr></thead><tbody>
- ${c.items.map((it,i)=>`<tr><td class="f-d" data-l="Billing month / period"><input data-i="${i}" data-k="d" value="${esc(it.d)}" placeholder="e.g. August 2026 or Aug 15 – Sep 14, 2026" aria-label="Billing month or period"></td><td class="f-r" data-l="OR / receipt no."><input data-i="${i}" data-k="ref" value="${esc(it.ref)}" aria-label="OR / receipt no." style="width:150px"></td><td class="f-w" data-l="OR date"><input data-i="${i}" data-k="dt" type="date" value="${esc(it.dt)}" aria-label="OR date" style="width:150px"></td><td class="f-c" data-l="Amount"><input data-i="${i}" data-k="c" data-bill="1" type="number" step="any" inputmode="decimal" value="${r2(num(it.q)*num(it.c))||''}" aria-label="Amount" style="width:130px"></td><td class="rm"><button class="ghost" data-del="${i}" aria-label="Remove bill ${i+1}">×<span class="mob"> Remove this bill</span></button></td></tr>`).join('')}
+ ${c.items.map((it,i)=>`<tr><td class="f-d" data-l="Billing month / period"><input data-i="${i}" data-k="d" value="${esc(it.d)}" placeholder="e.g. August 2026 or Aug 15 – Sep 14, 2026" aria-label="Billing month or period"></td><td class="f-r" data-l="OR / receipt no."><input data-i="${i}" data-k="ref" value="${esc(it.ref)}" aria-label="OR / receipt no." style="width:150px"></td><td class="f-w" data-l="OR date"><input data-i="${i}" data-k="dt" type="date" max="2100-12-31" value="${esc(it.dt)}" aria-label="OR date" style="width:150px"></td><td class="f-c" data-l="Amount"><input data-i="${i}" data-k="c" data-bill="1" type="number" step="any" inputmode="decimal" value="${r2(num(it.q)*num(it.c))||''}" aria-label="Amount" style="width:130px"></td><td class="rm"><button class="ghost" data-del="${i}" aria-label="Remove bill ${i+1}">×<span class="mob"> Remove this bill</span></button></td></tr>`).join('')}
  </tbody></table></div><div class="row" style="margin-top:8px"><button id="addBill">Add a bill</button></div>`}
 function codeOptions(sel){let h='';for(const [c,t] of codes())h+=`<option value="${c}" ${c===sel?'selected':''}>${c} – ${esc(t)}</option>`;return h}
 /* the kinds of expense in one check: which lines, how much, and whose forms they follow */
@@ -2945,7 +3008,7 @@ function bindJumps(){document.querySelectorAll('[data-jump]').forEach(b=>{const 
 function editor(c){syncQP(c);const t=T(c),cl=COLS[t.svc?'svc':t.multi?'multi':'def'],payees=[...new Set(DB.checks.map(k=>k.payee).filter(Boolean))],docs=docsFor(c),w=warnings(c);
  const showSup=t.multi||c.items.some(i=>i.sup);
  return `<div class="card" id="ed">${edBar(c)}${wbox(w)}${c.start?`<p class="note" style="margin-top:0">Started with the <b>${esc(DOCS[c.start.k])}</b> dated ${longD(c.start.d)}.</p>`:''}<div class="grid">
- <label>Check number<input id="f-no" value="${esc(c.no)}" placeholder="Leave empty until the check is issued"></label><label>Check date<input id="f-date" type="date" value="${esc(ckD(c))}"></label>
+ <label>Check number<input id="f-no" value="${esc(c.no)}" placeholder="Leave empty until the check is issued"></label><label>Check date<input id="f-date" type="date" max="2100-12-31" value="${esc(ckD(c))}"></label>
  <label class="span2">Check issued to (payee)<input id="f-payee" list="payees" value="${esc(c.payee)}"><datalist id="payees">${payees.map(p=>`<option value="${esc(p)}">`).join('')}</datalist></label>
  <label>Nature of expense<select id="f-type">${Object.entries(TYPES).map(([k,v])=>`<option value="${k}" ${k===c.type?'selected':''}>${esc(v.label)}</option>`).join('')}</select></label>
  ${fundKeys().length||c.fund?`<label>Charged to<select id="f-fund"><option value="">Regular MOOE (quarter of the check date)</option>${fundKeys().map(k=>`<option value="${k.slice(2)}" ${c.fund===k.slice(2)?'selected':''}>${esc(fundLabel(fundOf(k)))}</option>`).join('')}</select></label>`:''}
@@ -2955,8 +3018,8 @@ function editor(c){syncQP(c);const t=T(c),cl=COLS[t.svc?'svc':t.multi?'multi':'d
  <details class="more span2" id="edMore" ${edMore?'open':''}><summary>Payee address, TIN${docs.includes('PR')?' and PR number':''}${c.addr||c.tin||c.prNo?`: <span>${esc([c.addr,c.tin&&'TIN '+c.tin,c.prNo&&'PR '+c.prNo].filter(Boolean).join(' · '))}</span>`:' <span>(optional)</span>'}</summary><div class="grid" style="margin-top:10px"><label class="span2">Payee address<input id="f-addr" value="${esc(c.addr)}"></label><label>Payee TIN<input id="f-tin" value="${esc(c.tin)}"></label>
  ${docs.includes('PR')?`<label>PR No. (empty = numbered for you)<input id="f-prNo" value="${esc(c.prNo||'')}" placeholder="${esc(refNo('PR',c,true))}"></label>`:''}</div></details>
  
- ${t.svc||docs.includes('JO')||docs.includes('TBP')?`<label>Service period from<input id="f-pFrom" type="date" value="${esc(c.pFrom)}"></label><label>Service period to<input id="f-pTo" type="date" value="${esc(c.pTo)}"></label>`:''}
- ${c.type==='travel'?`<label>Destination (separate several with ;)<input id="f-dest" value="${esc(c.dest)}"></label><label>Date of travel<input id="f-tdate" type="date" value="${esc(c.tdate)}"></label><label>Last day of travel<input id="f-tdate2" type="date" value="${esc(c.tdate2)}"></label>
+ ${t.svc||docs.includes('JO')||docs.includes('TBP')?`<label>Service period from<input id="f-pFrom" type="date" max="2100-12-31" value="${esc(c.pFrom)}"></label><label>Service period to<input id="f-pTo" type="date" max="2100-12-31" value="${esc(c.pTo)}"></label>`:''}
+ ${c.type==='travel'?`<label>Destination (separate several with ;)<input id="f-dest" value="${esc(c.dest)}"></label><label>Date of travel<input id="f-tdate" type="date" max="2100-12-31" value="${esc(c.tdate)}"></label><label>Last day of travel<input id="f-tdate2" type="date" max="2100-12-31" value="${esc(c.tdate2)}"></label>
  <label>Position of the traveler<input id="f-tpos" value="${esc(c.tpos)}"></label><label>Monthly salary<input id="f-tsal" type="number" step="any" value="${esc(c.tsal)}"></label><label>Home address<input id="f-thome" value="${esc(c.thome)}"></label><label>Host of the activity<input id="f-thost" value="${esc(c.thost)}"></label>
  <label class="chk"><span><input type="checkbox" id="f-tout" ${c.tout?'checked':''}> Outside the division (the SDS approves)</span></label>`:''}
  ${c.type==='hauling'?`<label class="span2">Items hauled, origin and destination<input id="f-dest" value="${esc(c.dest)}"></label>`:''}
@@ -2968,7 +3031,7 @@ function editor(c){syncQP(c);const t=T(c),cl=COLS[t.svc?'svc':t.multi?'multi':'d
  </div>
  ${c.cancelled?'':`${t.bills?billsRows(c):`<div class="section" id="sec-items"><h3>${t.multi?'Receipts paid':t.svc?'Workers':'Items or services'}</h3><div class="tablewrap itemsw"><table class="items edit${showSup?' sup':''}"><thead><tr>${showSup?'<th>Supplier / store</th>':''}<th style="min-width:200px">${cl.d}</th><th>${cl.u}</th><th>${cl.q}</th><th>${cl.c}</th><th class="amt">Total</th><th>Account code</th><th>OR / ref no.</th><th>Date</th><th></th></tr></thead><tbody>
  ${c.items.map((it,i)=>`<tr>${showSup?`<td class="f-s" data-l="Supplier / store"><input data-i="${i}" data-k="sup" value="${esc(it.sup)}" aria-label="Supplier / store" style="min-width:150px"></td>`:''}<td class="f-d" data-l="${cl.d}"><input data-i="${i}" data-k="d" value="${esc(it.d)}" aria-label="${cl.d}"></td><td class="f-u" data-l="${cl.u}"><input data-i="${i}" data-k="u" value="${esc(it.u)}" aria-label="${cl.u}" style="width:62px"></td><td class="f-q" data-l="${cl.q}"><input data-i="${i}" data-k="q" type="number" step="any" inputmode="decimal" value="${esc(it.q)}" aria-label="${cl.q}" style="width:66px"></td><td class="f-c" data-l="${cl.c}"><input data-i="${i}" data-k="c" type="number" step="any" inputmode="decimal" value="${esc(it.c)}" aria-label="${cl.c}" style="width:100px"></td><td class="amt f-t" data-l="Total">${peso(num(it.q)*num(it.c))}</td>
- <td class="f-a" data-l="Account code"><select data-i="${i}" data-k="a" aria-label="Account code" style="width:150px">${codeOptions(it.a||t.code)}</select></td><td class="f-r" data-l="OR / ref no."><input data-i="${i}" data-k="ref" value="${esc(it.ref)}" placeholder="${esc(c.invNo||'')}" aria-label="OR / ref no." style="width:120px"></td><td class="f-w" data-l="Date"><input data-i="${i}" data-k="dt" type="date" value="${esc(it.dt)}" aria-label="Date on the receipt" style="width:140px"></td><td class="rm"><button class="ghost" data-del="${i}" aria-label="Remove line ${i+1}">×<span class="mob"> Remove this line</span></button></td></tr>`).join('')}
+ <td class="f-a" data-l="Account code"><select data-i="${i}" data-k="a" aria-label="Account code" style="width:150px">${codeOptions(it.a||t.code)}</select></td><td class="f-r" data-l="OR / ref no."><input data-i="${i}" data-k="ref" value="${esc(it.ref)}" placeholder="${esc(c.invNo||'')}" aria-label="OR / ref no." style="width:120px"></td><td class="f-w" data-l="Date"><input data-i="${i}" data-k="dt" type="date" max="2100-12-31" value="${esc(it.dt)}" aria-label="Date on the receipt" style="width:140px"></td><td class="rm"><button class="ghost" data-del="${i}" aria-label="Remove line ${i+1}">×<span class="mob"> Remove this line</span></button></td></tr>`).join('')}
  </tbody></table></div><div class="row" style="margin-top:8px"><button id="addItem">Add line</button><button id="pasteBtn">Paste rows from Excel</button>${showSup?'':'<button class="ghost" id="addSup">Show supplier column</button>'}</div>
  <div id="pasteBox" hidden><label style="margin-top:8px">Copy the item rows in Excel (Description, Unit, Quantity, Unit cost; the heading row too if you like), then paste here<textarea id="pasteIn" rows="5" placeholder="Bond paper, long	ream	10	250"></textarea></label><div id="pastePrev" class="note"></div><div class="row"><button class="primary" id="pasteAdd" disabled>Add these lines</button><button id="pasteRep" disabled>Replace all lines</button><button class="ghost" id="pasteX">Close</button></div></div>
  <p class="note">A line with its own OR / ref number is listed separately on the Summary of Expenses and the register (one row per receipt). Lines left blank use the check’s OR / invoice no. and are combined per account code.${t.multi?'':' <b>One check for more than one kind of expense</b> (for example other supplies and the repair of a printer from one shop): choose the <b>Account code</b> of each line. The amounts go to their own codes on every form, and the forms of the other kind are added.'}</p>${natBox(c)}${pcNote(c)}${lbNote(c)}${r35Note(c)}`}
@@ -2982,7 +3045,7 @@ function editor(c){syncQP(c);const t=T(c),cl=COLS[t.svc?'svc':t.multi?'multi':'d
   const sk=c.start&&c.start.k,wait=unpaid(c)&&c.start?docs.filter(k=>DATED.includes(k)&&!x[k]):[];
   return `<div class="section" id="sec-dates"><h3>Form dates</h3><p class="note">Filled in by the rules: the canvass, abstract and PO follow the PR by one working day each, skipping weekends and holidays.${sk&&(CHAIN.indexOf(sk)>0||sk==='JOE')?` The forms before the ${esc(DOCS[sk])} count back from it.`:''} Type the actual date of any form if it was different. The forms after it will follow. Encoding late is fine; only the dates on the forms matter.</p>
   <div class="tablewrap"><table class="items"><thead><tr><th>Form</th><th>Date</th><th>Day</th><th></th></tr></thead><tbody>${ks.map(k=>{const own=k==='PR'?!!c.prDate:!!(c.dates&&c.dates[k]),dn=dayNote(x[k]),wd=parseD(x[k]);
-   return `<tr><td>${esc(DOCS[k])}</td><td><input type="date" data-fd="${k}" value="${esc(x[k])}" style="width:160px"></td><td>${wd?WD[wd.getDay()].slice(0,3):''}${dn?` <span class="pill" style="background:#fdeee3;color:#a8480c">⚠ ${dn==='a holiday'?'holiday':'weekend'}</span>`:''}</td><td>${k===sk?'<span class="note" style="margin:0">first form</span>':own?`<span class="note" style="margin:0">typed</span> <button class="ghost" data-fdr="${k}">Use the rule (${shortD(k==='PR'?a.PR:datesFor(Object.assign({},c,{dates:Object.assign({},c.dates,{[k]:''})}))[k])})</button>`:'<span class="note" style="margin:0">by the rule</span>'}</td></tr>`}).join('')}</tbody></table></div>${wait.length?`<p class="note">Dated when the check is issued: ${wait.map(k=>esc(DOCS[k])).join(', ')}.</p>`:''}</div>`})()}
+   return `<tr><td>${esc(DOCS[k])}</td><td><input type="date" max="2100-12-31" data-fd="${k}" value="${esc(x[k])}" style="width:160px"></td><td>${wd?WD[wd.getDay()].slice(0,3):''}${dn?` <span class="pill" style="background:#fdeee3;color:#a8480c">⚠ ${dn==='a holiday'?'holiday':'weekend'}</span>`:''}</td><td>${k===sk?'<span class="note" style="margin:0">first form</span>':own?`<span class="note" style="margin:0">typed</span> <button class="ghost" data-fdr="${k}">Use the rule (${shortD(k==='PR'?a.PR:datesFor(Object.assign({},c,{dates:Object.assign({},c.dates,{[k]:''})}))[k])})</button>`:'<span class="note" style="margin:0">by the rule</span>'}</td></tr>`}).join('')}</tbody></table></div>${wait.length?`<p class="note">Dated when the check is issued: ${wait.map(k=>esc(DOCS[k])).join(', ')}.</p>`:''}</div>`})()}
  <div class="section" id="sec-forms"><h3>Forms this check needs</h3><div class="docpick">${docs.map(d=>{const v=viewFor(c,d);return `<span class="pill"${v!==c?` title="Lists only the lines of: ${esc(T(v).label)}"`:''}>${DOCS[d]}${v!==c?` <span style="font-weight:400">· ${esc(T(v).label.split(/ [(–]/)[0])} lines</span>`:''}</span>`}).join(' ')}</div>
  ${t.proc&&gross(c)<num(R().canvass)&&!c.cancelled?`<p class="note">Below ₱${peso(R().canvass)}: no canvass. A statement of purpose replaces the PR–IAR set.</p>`:''}
  <div class="row" style="margin-top:14px"><button class="primary" id="goDocs">Open the forms</button><button id="xlCk">Download Excel</button><label class="filebtn"><input type="file" data-fixfile accept=".xlsx" hidden><span>Bring back fixes from Excel</span></label><label class="filebtn"><input type="file" data-soefile="this" accept=".xlsx,.csv,.tsv,.txt" hidden><span>Update from a Summary of Expenses</span></label><label class="filebtn" title="The check, a receipt, a canvass or a list of items for this purchase">📷 Read a document into this purchase<input type="file" data-rdfile="this" accept="image/${'*'}" hidden></label><span id="delWrap"><button class="danger" id="delCk">Delete check</button></span></div></div></div>`}
@@ -3033,7 +3096,7 @@ bind.checks=()=>{bindRD();bindImp();bindFix();bindSOE();const pf=$('#prFile');if
  const pfl=$('#powFill');if(pfl)pfl.onclick=()=>{const x=powById(c.pow);if(!x)return;const go=()=>{c.items=powLines(x.p).map(it=>({d:it.d,u:it.u||'',q:num(it.q)||1,c:num(it.m),a:'',ref:'',dt:'',sup:''}));save();toast('Lines filled from the Program of Works');render()},
   n=c.items.filter(i=>String(i.d||'').trim()||num(i.q)*num(i.c)).length;if(!n)return go();
   $('#powFillW').innerHTML=`<span class="confirm">Replace the ${n} line${n>1?'s':''} of this check? <button class="danger" id="pfY">Replace</button><button id="pfN">Keep</button></span>`;$('#pfY').onclick=go;$('#pfN').onclick=render};
- document.querySelectorAll('[data-q]').forEach(el=>el.oninput=()=>{const i=+el.dataset.q;c.quotes[i]=c.quotes[i]||{s:'',a:''};c.quotes[i][el.dataset.qk]=el.value;save()});
+ document.querySelectorAll('[data-q]').forEach(el=>{el.onchange=()=>render();el.oninput=()=>{const i=+el.dataset.q;c.quotes[i]=c.quotes[i]||{s:'',a:''};c.quotes[i][el.dataset.qk]=el.value;save()}});
  const qpb=$('#qpBtn');if(qpb)qpb.onclick=()=>{QPO[c.id]=qpb.getAttribute('aria-expanded')!=='true';render()};
  document.querySelectorAll('[data-qp]').forEach(el=>el.oninput=()=>{const it=c.items[+el.dataset.qp],j=+el.dataset.qj;if(!it)return;it.qp=Array.isArray(it.qp)?it.qp:['',''];it.qp[j]=el.value===''?'':num(el.value);
   if(!it.qp.some(v=>v!==''&&v!=null))delete it.qp;while(c.quotes.length<j)c.quotes.push({s:'',a:''});c.quotes[j]=c.quotes[j]||{s:'',a:''};
@@ -3119,7 +3182,7 @@ bind.docs=()=>{bindFix();if(!$('#ckSel'))return;$('#ckSel').onchange=e=>{curId=e
 
 let qpick={COVER:true,CDREG:true,LR:true,CDREC:true,RAAF:true,GSOE:true,CERTREAD:true,MIN:true,REL:true,LOG:false,CHECKS:false},qmode='liq',fundNew=false,rqpick={LET:true,ORS:true,DV:true,JEV:true,POW:true};
 function mtBox(q){const m=mtOf(q),tc=teachersOf();return `<div class="section" style="margin:0 0 12px;padding-top:8px"><h3>Minutes of meeting</h3><div class="grid">
- <label>Meeting date<input type="date" data-mt="d" value="${esc(m.d||'')}"></label><label>Chaired by (title)<select data-mt="hon">${['','Mr.','Ms.','Mrs.','Dr.'].map(h=>`<option value="${h}" ${h===(m.hon||'')?'selected':''}>${h||'(no title)'}</option>`).join('')}</select></label>
+ <label>Meeting date<input type="date" max="2100-12-31" data-mt="d" value="${esc(m.d||'')}"></label><label>Chaired by (title)<select data-mt="hon">${['','Mr.','Ms.','Mrs.','Dr.'].map(h=>`<option value="${h}" ${h===(m.hon||'')?'selected':''}>${h||'(no title)'}</option>`).join('')}</select></label>
  <label>Meeting started<input data-mt="t" placeholder="3:30 PM" value="${esc(m.t||'')}"></label><label>Adjourned<input data-mt="t2" placeholder="4:30 PM" value="${esc(m.t2||'')}"></label>
  <label>Attendance<input data-mt="att" placeholder="All Present" value="${esc(m.att||'')}"></label><label>Absent<input data-mt="abs" placeholder="None" value="${esc(m.abs||'')}"></label></div>
  <p class="note">${m.d?'':`Dated ${esc(longD(mtDate(q)))}: the start of the ${isF(q)?'fund':'quarter'}, before the first purchase form. Type another date if needed. `}The priority projects are listed from this ${isF(q)?'fund':'quarter'}’s checks, so the minutes match the actual expenses. ${tc.length?`Signed by the ${tc.length} teacher${tc.length>1?'s':''} in School setup (${esc(tc.map(t=>t.n).join(', '))}) and the School Head.`:'Add the teachers in <b>School setup → Teachers</b> so their names are printed for signing.'}</p></div>`}
@@ -3130,12 +3193,12 @@ function vQuarter(){if(fundNew)return vNewFund();
  const n=(html.match(/class="sheet/g)||[]).length;
  return `<div class="noprint"><h1>${F?'Special fund liquidation':'Quarterly liquidation'}</h1><p class="sub">${F?'A fund released on its own is liquidated on its own: its register, Liquidation Report and Summary of Expenses are kept apart from the quarterly MOOE. The Check Disbursement Record, the bank reconciliation and the RAAF still cover the whole account.':'The register, record, Liquidation Report and Summary of Expenses build themselves from every check dated in the quarter.'}</p>${banner()}
  <div class="card"><div class="grid"><label>Quarter or fund${qSelect('qSel2')}</label>
- ${F?`<label>Fund<select data-fk="kind">${Object.entries(FUNDKINDS).map(([k,v])=>`<option value="${k}" ${k===f.kind?'selected':''}>${esc(v.label)}</option>`).join('')}</select></label><label>Title on the forms<input data-ca="title" value="${esc(f.title||'')}" placeholder="${esc(kindOf(q).label)}"></label><label>Liquidation deadline<input data-ca="due" type="date" value="${esc(f.due||'')}"></label>`:''}
- <label>ADA / LDDAP no.<input data-ca="ada" value="${esc(a.ada||'')}"></label><label>ADA date<input data-ca="adaDate" type="date" value="${esc(a.adaDate||'')}"></label><label>Amount released (₱)<input data-ca="amount" type="number" step="any" value="${esc(a.amount||'')}"></label>
- ${F?'':`<label>Unliquidated from previous ADA<input data-ca="prevAmt" type="number" step="any" value="${esc(a.prevAmt)}"></label><label>Previous ADA no.<input data-ca="prevAda" value="${esc(a.prevAda)}"></label><label>Previous ADA date<input data-ca="prevAdaDate" type="date" value="${esc(a.prevAdaDate)}"></label>
+ ${F?`<label>Fund<select data-fk="kind">${Object.entries(FUNDKINDS).map(([k,v])=>`<option value="${k}" ${k===f.kind?'selected':''}>${esc(v.label)}</option>`).join('')}</select></label><label>Title on the forms<input data-ca="title" value="${esc(f.title||'')}" placeholder="${esc(kindOf(q).label)}"></label><label>Liquidation deadline<input data-ca="due" type="date" max="2100-12-31" value="${esc(f.due||'')}"></label>`:''}
+ <label>ADA / LDDAP no.<input data-ca="ada" value="${esc(a.ada||'')}"></label><label>ADA date<input data-ca="adaDate" type="date" max="2100-12-31" value="${esc(a.adaDate||'')}"></label><label>Amount released (₱)<input data-ca="amount" type="number" step="any" value="${esc(a.amount||'')}"></label>
+ ${F?'':`<label>Unliquidated from previous ADA<input data-ca="prevAmt" type="number" step="any" value="${esc(a.prevAmt)}"></label><label>Previous ADA no.<input data-ca="prevAda" value="${esc(a.prevAda)}"></label><label>Previous ADA date<input data-ca="prevAdaDate" type="date" max="2100-12-31" value="${esc(a.prevAdaDate)}"></label>
  <label>Register no.<input data-ca="regNo" value="${esc(a.regNo)}"></label>`}</div>
  <h3>Approved cash advance papers</h3><p class="note">The numbers the Division gives the request. The scanned approved papers and the LDDAP-ADA printout are filed with the liquidation, after the Teachers’ Association certification.</p>
- <div class="grid"><label>Request letter date<input data-ca="reqDate" type="date" value="${esc(a.reqDate||'')}"></label><label>ORS no.<input data-ca="orsNo" value="${esc(a.orsNo||'')}" placeholder="${esc((S().orsPrefix||'')+rqYear(q)+'-…')}"></label><label>DV no.<input data-ca="dvNo" value="${esc(a.dvNo||'')}"></label><label>JEV no.<input data-ca="jevNo" value="${esc(a.jevNo||'')}"></label></div></div>
+ <div class="grid"><label>Request letter date<input data-ca="reqDate" type="date" max="2100-12-31" value="${esc(a.reqDate||'')}"></label><label>ORS no.<input data-ca="orsNo" value="${esc(a.orsNo||'')}" placeholder="${esc((S().orsPrefix||'')+rqYear(q)+'-…')}"></label><label>DV no.<input data-ca="dvNo" value="${esc(a.dvNo||'')}"></label><label>JEV no.<input data-ca="jevNo" value="${esc(a.jevNo||'')}"></label></div></div>
  <div class="stat"><div><b>₱ ${peso(tot)}</b><span>${F?'Released':'Cash advance'}${num(a.prevAmt)?' incl. previous balance':''}</span></div><div><b>₱ ${peso(spent)}</b><span>Liquidated (${list.length} checks)</span></div><div><b>₱ ${peso(tot-spent)}</b><span>Remaining</span></div></div>
  ${wbox(qWarnings(q))}
  <div class="row" style="margin:14px 0 6px"><button class="${qmode==='liq'?'primary':''}" id="mLiq">Liquidation forms</button><button class="${qmode==='req'?'primary':''}" id="mReq">Request for cash advance</button></div>
@@ -3152,7 +3215,7 @@ function rqCard(q){const a=caOf(q),rq=a.rq||[],t=rqTotal(q),pv=prevRq(q);
  <div class="docpick" style="margin:12px 0">${Object.entries(RQDOCS).filter(([k])=>k!=='POW'||powsOf(q).length).map(([k,v])=>`<label><input type="checkbox" data-rqd="${k}" ${rqpick[k]?'checked':''}>${v}</label>`).join('')}</div></div>`}
 function vNewFund(){const y=new Date().getFullYear();return `<h1>Record a special fund release</h1><p class="sub">SIIF, SNED, Additional MOOE, SBFP, DRRM, Gulayan sa Paaralan or any other fund released to the school and liquidated on its own. In an <b>integrated school</b>, the Junior High or Senior High School MOOE of each quarter is recorded here too. They all use the school’s one bank account and one series of check numbers. Record it as soon as you prepare the request; the ADA number and date can be typed when the money arrives.</p>
  <div class="card"><div class="grid"><label>Fund<select id="nf-kind">${Object.entries(FUNDKINDS).map(([k,v])=>`<option value="${k}">${esc(v.label)}</option>`).join('')}</select></label><label>Title on the forms<input id="nf-title" placeholder="e.g. SIIF ${y}"></label><label>Amount (₱)<input id="nf-amt" type="number" step="any"></label>
- <label>ADA / LDDAP no.<input id="nf-ada"></label><label>ADA date<input id="nf-date" type="date"></label><label>Liquidation deadline<input id="nf-due" type="date"></label></div>
+ <label>ADA / LDDAP no.<input id="nf-ada"></label><label>ADA date<input id="nf-date" type="date" max="2100-12-31"></label><label>Liquidation deadline<input id="nf-due" type="date" max="2100-12-31"></label></div>
  <div class="row"><button class="primary" id="nf-go">Record the fund</button><button id="nf-no">Cancel</button></div></div>`}
 bind.quarter=()=>{if(fundNew){$('#nf-no').onclick=()=>{fundNew=false;render()};
    /* version 37: a level's MOOE (integrated school) takes the quarter's title and deadline unless they were typed */
@@ -3244,6 +3307,7 @@ render();
 </script>
 <script>
 /* ===== Excel export v2: Data sheet drives each check's forms; quarterly sheets follow the district's formats ===== */
+let XR=false;const xlQC=r=>XR?`ROUND(D${r}*E${r},2)`:`D${r}*E${r}`;
 const XL=(function(){
 const isTravel=c=>docsFor(c).some(k=>['IT','CTC','CENRR','TA','LS'].includes(k));
 const thin={style:'thin',color:{argb:'FF000000'}},ALL={top:thin,left:thin,bottom:thin,right:thin};
@@ -3267,7 +3331,7 @@ function sheet(wb,name,widths,opt={}){
   margins:{left:.45,right:.45,top:.6,bottom:.5,header:.3,footer:.3}}});
  ws.columns=widths.map(w=>({width:w}));const font=opt.font||'Arial';
  const s={ws,N:widths.length,r:1,font};
- s.m=(r,c1,c2,v,o={})=>{if(c2>c1)ws.mergeCells(r,c1,r,c2);const cl=ws.getCell(r,c1);put(cl,v);for(let c=c1;c<=c2;c++)sty(ws.getCell(r,c),o,font);return cl};
+ s.m=(r,c1,c2,v,o={})=>{if(typeof v==='string'&&v.startsWith('=SUM(')){const q=/^=SUM\(([A-Z]+)(\d+):([A-Z]+)(\d+)\)$/.exec(v);if(q&&q[1]===q[3]&&q[1]===colL(c1)&&Math.max(+q[2],+q[4])>=r&&Math.min(+q[2],+q[4])<=r)v=0}if(c2>c1)ws.mergeCells(r,c1,r,c2);const cl=ws.getCell(r,c1);put(cl,v);for(let c=c1;c<=c2;c++)sty(ws.getCell(r,c),o,font);return cl};
  s.line=(v,o={},h)=>{s.m(s.r,1,s.N,v,o);if(h)ws.getRow(s.r).height=h;return s.r++};
  s.pair=(rows,o={})=>{const mid=Math.ceil(s.N/2);for(const [a,b] of rows){s.m(s.r,1,mid,a,o);s.m(s.r,mid+1,s.N,b,o);s.r++}};
  s.gap=(n=1)=>{s.r+=n};
@@ -3312,11 +3376,11 @@ function dataSheet(wb,c,SN){
    ws.getCell(r,1).value=l;ws.getCell(r,1).font={name:'Arial',size:10};const v=ws.getCell(r,2);put(v,fm);v.border=ALL;v.fill=GREY;v.font={name:'Arial',size:10};wb.definedNames.add(`${SN}!$B$${r}`,nm);ws.getCell(r,3).value=nm;ws.getCell(r,3).font={name:'Arial',size:8,color:{argb:'FF8A8F9C'}};r++});r++}
  ws.getCell(r,1).value='LINES (items, receipts or workers)';ws.getCell(r,1).font={name:'Arial',bold:true,color:{argb:'FF1D3F8F'}};r++;
  ['Supplier / store','Description','Unit','Qty','Unit cost','Amount','Account code','Account title','OR / ref no.','Date'].forEach((h,i)=>sty(Object.assign(ws.getCell(r,i+1),{value:h}),{b:1,box:1,fill:1,c:1}));r++;
- const n=Math.max(12,c.items.length),first=r,cr=`Codes!$A$2:$B$${codes().size+1}`;
+ XR=cent(c);const n=Math.max(12,c.items.length),first=r,cr=`Codes!$A$2:$B$${codes().size+1}`;
  for(let i=0;i<n;i++,r++){const it=c.items[i];const has=it&&(it.d||num(it.q)*num(it.c));
   const vals=has?[it.sup||{formula:'Payee'},it.d,it.u||'',num(it.q),num(it.c)]:[null,null,null,null,null];
   vals.forEach((v,j)=>{const cl=ws.getCell(r,j+1);cl.value=v;cl.fill=YEL;cl.border=ALL;cl.font={name:'Arial',size:10};if(j===4)cl.numFmt=PESO});
-  const a=ws.getCell(r,6);a.value={formula:`IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`};a.numFmt=PESO;a.border=ALL;a.font={name:'Arial',size:10};
+  const a=ws.getCell(r,6);a.value={formula:`IF(OR(D${r}="",E${r}=""),"",${xlQC(r)})`};a.numFmt=PESO;a.border=ALL;a.font={name:'Arial',size:10};
   const g=ws.getCell(r,7);g.value=has?(it.a||t.code):null;g.fill=YEL;g.border=ALL;g.font={name:'Arial',size:10};g.numFmt='@';
   const h=ws.getCell(r,8);h.value={formula:`IF(G${r}="","",IFERROR(VLOOKUP(G${r}&"",${cr},2,FALSE),"(code not in list)"))`};h.border=ALL;h.font={name:'Arial',size:9};
   /* a line without its own supplier, OR no. or date shows the check's by formula, so a fix on the Data sheet carries over and is not taken for the line's own */
@@ -3337,8 +3401,8 @@ function itemTable(s,it,mode='priced',heads){const D=k=>`Data!$${k}$`;xlLong(s,s
  H.forEach((h,i)=>s.m(s.r,i+1,i+1,h,{b:1,c:1,box:1,fill:1,sz:9}));s.r++;const first=s.r;
  for(let i=0;i<it.n;i++){const d=RW(it,i),r=s.r,blank=`${D('B')}${d}=""`;
   s.m(r,1,1,`=IF(${blank},"",${i+1})`,{box:1,c:1});s.m(r,2,2,`=IF(${blank},"",${D('C')}${d})`,{box:1,c:1});s.m(r,3,3,`=IF(${blank},"",${D('B')}${d})`,{box:1});s.m(r,4,4,`=IF(${blank},"",${D('D')}${d})`,{box:1,c:1});
-  if(mode==='priced'){s.m(r,5,5,`=IF(${blank},"",${D('E')}${d})`,{box:1,r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`,{box:1,r:1,fmt:PESO})}
-  else if(mode==='rfq'){s.m(r,5,5,null,{box:1,r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`,{box:1,r:1,fmt:PESO})}
+  if(mode==='priced'){s.m(r,5,5,`=IF(${blank},"",${D('E')}${d})`,{box:1,r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",${xlQC(r)})`,{box:1,r:1,fmt:PESO})}
+  else if(mode==='rfq'){s.m(r,5,5,null,{box:1,r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",${xlQC(r)})`,{box:1,r:1,fmt:PESO})}
   else{s.m(r,5,5,`=D${r}`,{box:1,c:1});s.m(r,6,6,null,{box:1})}s.r++}
  const last=s.r-1;let total=null;if(mode!=='ris'){s.m(s.r,1,5,'TOTAL',{b:1,r:1,box:1});s.m(s.r,6,6,mode==='rfq'?null:`=SUM(F${first}:F${last})`,{b:1,r:1,box:1,fmt:PESO});total=`$F$${s.r}`;s.r++}return total}
 /* row on the Data sheet of the i-th line a form shows, and that form's total (a form for one kind of expense in a mixed check lists only its own lines) */
@@ -3379,7 +3443,7 @@ X.SOE=(wb,c,it)=>{const W=[5,32,12,18,24,13,14,14];const s=sheet(wb,'Summary of 
 function prTableG(s,c,it,R){const D=k=>`Data!$${k}$`,extra=[];for(let i=c.items.length;i<it.n;i++)extra.push(i);xlLong(s,s.r,R.length+extra.length,'PR');
  ['No.','Unit','Item Description','Qty','Unit Cost','Amount'].forEach((h,i)=>s.m(s.r,i+1,i+1,h,{b:1,c:1,box:1,fill:1,sz:9}));s.r++;const first=s.r;
  const row=(i,n)=>{const d=RW(it,i),r=s.r,blank=`${D('B')}${d}=""`;s.m(r,1,1,`=IF(${blank},"",${n})`,{box:1,c:1});s.m(r,2,2,`=IF(${blank},"",${D('C')}${d})`,{box:1,c:1});s.m(r,3,3,`=IF(${blank},"",${D('B')}${d})`,{box:1});
-  s.m(r,4,4,`=IF(${blank},"",${D('D')}${d})`,{box:1,c:1});s.m(r,5,5,`=IF(${blank},"",${D('E')}${d})`,{box:1,r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`,{box:1,r:1,fmt:PESO});s.r++};
+  s.m(r,4,4,`=IF(${blank},"",${D('D')}${d})`,{box:1,c:1});s.m(r,5,5,`=IF(${blank},"",${D('E')}${d})`,{box:1,r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",${xlQC(r)})`,{box:1,r:1,fmt:PESO});s.r++};
  R.forEach(x=>{if(x.g){s.m(s.r,1,6,x.g,{b:1,i:1,box:1});s.r++}else row(c.items.indexOf(x.it),x.n)});extra.forEach((i,k)=>row(i,R.filter(x=>!x.g).length+k+1));
  s.m(s.r,1,5,'TOTAL',{b:1,r:1,box:1});s.m(s.r,6,6,`=SUM(F${first}:F${s.r-1})`,{b:1,r:1,box:1,fmt:PESO});s.r++}
 X.PR=(wb,c,it)=>{const s=sheet(wb,'Purchase Request',W6);s.head('PURCHASE REQUEST','Appendix 60');
@@ -3428,7 +3492,7 @@ X.PO=(wb,c,it)=>{const FN='Century Gothic',W=[11,8,36,10,13,15],s=sheet(wb,'Purc
  const extra=[];for(let i=c.items.length;i<it.n;i++)extra.push(i);xlLong(s,h,R.length+extra.length,'PO');
  const V={left:thin,right:thin},vl=rr=>{for(let k=1;k<=6;k++){const cl=ws.getCell(rr,k);cl.border={...(cl.border||{}),...V}}};const f=r;
  const item=(i,n)=>{const d=RW(it,i),blank=`${D('B')}${d}=""`;s.m(r,1,1,`=IF(${blank},"",${n})`,{c:1});s.m(r,2,2,`=IF(${blank},"",${D('C')}${d})`,{c:1});s.m(r,3,3,`=IF(${blank},"",${D('B')}${d})`);
-  s.m(r,4,4,`=IF(${blank},"",${D('D')}${d})`,{c:1});s.m(r,5,5,`=IF(${blank},"",${D('E')}${d})`,{r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",D${r}*E${r})`,{r:1,fmt:PESO});vl(r);r++};
+  s.m(r,4,4,`=IF(${blank},"",${D('D')}${d})`,{c:1});s.m(r,5,5,`=IF(${blank},"",${D('E')}${d})`,{r:1,fmt:PESO});s.m(r,6,6,`=IF(OR(D${r}="",E${r}=""),"",${xlQC(r)})`,{r:1,fmt:PESO});vl(r);r++};
  R.forEach(x=>{if(x.g){s.m(r,1,1,x.g,{b:1,i:1,wrap:0});vl(r);r++}else item(c.items.indexOf(x.it),x.n)});extra.forEach((i,k)=>item(i,R.filter(x=>!x.g).length+k+1));
  for(let k=R.length+extra.length;k<6;k++){vl(r);r++}
  vl(r);s.m(r,6,6,`=SUM(F${f}:F${r-1})`,{b:1,r:1,fmt:PESO});ws.getCell(r,6).border={...V,top:thin};const tot=`F${r}`;r++;
